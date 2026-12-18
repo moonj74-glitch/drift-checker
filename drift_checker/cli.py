@@ -1,0 +1,77 @@
+"""Drift Checker CLI.
+
+    py -m drift_checker scan --roots C:\\...\\homeA [--home2 C:\\...\\homeB] [--out REPORT.md] [--json]
+
+Read-only: duplicate detection by hash, dead path references in notes, and
+stale same-name copies when comparing two homes. Writes one Notes-Rule report.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "local-tape-transcriber"))
+
+import transcriber as t  # approved-path rules
+
+from . import __version__
+from .scan import scan
+
+
+def report_text(result: dict) -> str:
+    today = dt.date.today().isoformat()
+    dups = result["duplicates"]
+    dead = result["dead_links"]
+    lines = [
+        f"# NOTES - Drift Checker - {today}",
+        f"{today} Drift Checker (Vibe, drift-checker {__version__}): read-only scan of {', '.join(result['roots'])}.",
+        "Nothing was modified or deleted. Report only.",
+        "",
+        f"## Duplicates: {len(dups)} content group(s)",
+    ]
+    for d in dups[:50]:
+        lines.append(f"- `{d['sha256'][:12]}…` → " + ", ".join(f"`{p}`" for p in d["paths"]))
+    lines.append("")
+    lines.append(f"## Dead path references in notes: {len(dead)}")
+    for d in dead[:50]:
+        lines.append(f"- `{d['missing_path']}` referenced in `{d['referenced_in']}`")
+    cmp_ = result.get("home_compare")
+    if cmp_:
+        lines += ["", f"## Home compare: {len(cmp_['stale_copies'])} stale copies, "
+                       f"{len(cmp_['only_in_a'])} only in A, {len(cmp_['only_in_b'])} only in B"]
+        for s in cmp_["stale_copies"][:50]:
+            lines.append(f"- stale: `{s['path']}` (A and B differ)")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="drift-checker", description=__doc__)
+    p.add_argument("--version", action="version", version=f"drift-checker {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("scan")
+    s.add_argument("--roots", nargs="+", required=True)
+    s.add_argument("--home2", help="second home to compare against the first root")
+    s.add_argument("--out", help="write the report here (default: new NOTES - Drift Checker file in first root)")
+    s.add_argument("--json", action="store_true")
+    a = p.parse_args(argv)
+
+    roots = [t.approved(r, exists=True, folder=True) for r in a.roots]
+    home2 = t.approved(a.home2, exists=True, folder=True) if a.home2 else None
+    result = scan(roots, home2=str(home2) if home2 else None)
+    if a.json:
+        print(json.dumps(result, indent=2))
+    if a.out:
+        out = t.approved(a.out, exists=False)
+    else:
+        out = t.approved(str(roots[0] / f"NOTES - Drift Checker - {dt.date.today().isoformat()}.md"), exists=False)
+    out.write_text(report_text(result), encoding="utf-8")
+    if not a.json:
+        print(f"Duplicates: {len(result['duplicates'])}, dead links: {len(result['dead_links'])}; wrote {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
