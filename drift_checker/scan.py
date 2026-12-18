@@ -56,13 +56,19 @@ def find_dead_links(roots: list) -> list[dict]:
                 continue
             for m in PATH_PAT.finditer(text):
                 ref = (m.group(1) or m.group(2) or "").strip()
-                if WIN_PATH.search(ref) or ref.startswith("/"):
-                    key = (ref, str(p))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    if not Path(ref).exists():
-                        dead.append({"referenced_in": str(p), "missing_path": ref})
+                # Only check local paths: Windows drive paths, or relative paths
+                # with a file extension. URI fragments like /v1/images/... are not
+                # local links and must not be flagged.
+                is_local = bool(re.match(r"^[A-Za-z]:\\", ref)) or (
+                    not ref.startswith("/") and "." in Path(ref).suffix and len(Path(ref).suffix) <= 5)
+                if not is_local:
+                    continue
+                key = (ref, str(p))
+                if key in seen:
+                    continue
+                seen.add(key)
+                if not Path(ref).exists():
+                    dead.append({"referenced_in": str(p), "missing_path": ref})
     return dead
 
 

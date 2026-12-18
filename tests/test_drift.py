@@ -9,7 +9,8 @@ def make_home(tmp_path):
     (a / "song" / "b.txt").write_bytes(b"same bytes")          # duplicate of a.txt
     (a / "song" / "c.txt").write_bytes(b"unique")
     (a / "song" / "NOTES - Vibe.md").write_text(
-        "See `C:\\missing\\gone.txt` and [link](C:\\other\\nope.md).\n", encoding="utf-8")
+        "See `C:\\missing\\gone.txt` and [link](C:\\other\\nope.md) plus `/v1/images/generations` and `/AAA - Music Videos/`.\n",
+        encoding="utf-8")
     (a / ".git" / "x").mkdir(parents=True)
     (a / ".git" / "x" / "dup.txt").write_bytes(b"same bytes")  # skipped dir
     return a
@@ -27,6 +28,7 @@ def test_dead_links_found(tmp_path):
     dead = find_dead_links([a])
     paths = {d["missing_path"] for d in dead}
     assert "C:\\missing\\gone.txt" in paths and "C:\\other\\nope.md" in paths
+    assert not any(p.startswith("/") for p in paths)  # URI fragments are not local links
 
 
 def test_home_compare_stale_and_only_in(tmp_path):
