@@ -9,6 +9,29 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "bu
 MAX_HASH_BYTES = 2 * 1024**3  # skip files over 2 GB for hashing
 PATH_PAT = re.compile(r"(?:`([^`\n]{5,260})`|\[[^\]]*\]\(([^)\n]{5,260})\))")
 WIN_PATH = re.compile(r"(?:[A-Za-z]:\\|\\\\)[^\s`\]\)\"']{3,260}")
+URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+WIN_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+
+def _is_uri(ref: str) -> bool:
+    """True for URI schemes, but not Windows drive/UNC paths."""
+    return bool(URI_SCHEME.match(ref)) and not bool(WIN_ABSOLUTE.match(ref))
+
+
+def _is_local_reference(ref: str) -> bool:
+    if _is_uri(ref) or ref.startswith(("/", "#")):
+        return False
+    if WIN_ABSOLUTE.match(ref):
+        return True
+    suffix = Path(ref).suffix
+    return bool(suffix) and len(suffix) <= 5
+
+
+def _resolve_reference(note: Path, ref: str) -> Path:
+    path = Path(ref)
+    if path.is_absolute() or WIN_ABSOLUTE.match(ref):
+        return path
+    return note.parent / path
 
 
 def sha256_file(path: Path) -> str:
@@ -56,19 +79,18 @@ def find_dead_links(roots: list) -> list[dict]:
                 continue
             for m in PATH_PAT.finditer(text):
                 ref = (m.group(1) or m.group(2) or "").strip()
-                # Only check local paths: Windows drive paths, or relative paths
-                # with a file extension. URI fragments like /v1/images/... are not
-                # local links and must not be flagged.
-                is_local = bool(re.match(r"^[A-Za-z]:\\", ref)) or (
-                    not ref.startswith("/") and "." in Path(ref).suffix and len(Path(ref).suffix) <= 5)
-                if not is_local:
+                # Skip URLs/mailto/etc. before looking at filename suffixes;
+                # https://example/app.min.js is not a local .js path.
+                if not _is_local_reference(ref):
                     continue
                 key = (ref, str(p))
                 if key in seen:
                     continue
                 seen.add(key)
-                if not Path(ref).exists():
-                    dead.append({"referenced_in": str(p), "missing_path": ref})
+                resolved = _resolve_reference(p, ref)
+                if not resolved.exists():
+                    dead.append({"referenced_in": str(p), "missing_path": ref,
+                                 "resolved_path": str(resolved)})
     return dead
 
 

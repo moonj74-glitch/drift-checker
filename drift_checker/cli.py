@@ -37,7 +37,9 @@ def report_text(result: dict) -> str:
     lines.append("")
     lines.append(f"## Dead path references in notes: {len(dead)}")
     for d in dead[:50]:
-        lines.append(f"- `{d['missing_path']}` referenced in `{d['referenced_in']}`")
+        resolved = d.get("resolved_path")
+        resolution = f" -> `{resolved}`" if resolved and resolved != d["missing_path"] else ""
+        lines.append(f"- `{d['missing_path']}` referenced in `{d['referenced_in']}`{resolution}")
     cmp_ = result.get("home_compare")
     if cmp_:
         lines += ["", f"## Home compare: {len(cmp_['stale_copies'])} stale copies, "

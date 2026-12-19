@@ -51,3 +51,37 @@ def test_report_is_notes_rule_format(tmp_path):
     text = report_text(result)
     assert text.startswith("# NOTES - Drift Checker - ") and "read-only" in text.lower()
     assert "Duplicates: 1" in text and "Dead path references" in text
+
+
+def test_relative_refs_resolve_against_note_not_process_cwd(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    notes = home / "notes"
+    notes.mkdir(parents=True)
+    (notes / "present.txt").write_text("beside the note", encoding="utf-8")
+    note = notes / "note.md"
+    note.write_text("`present.txt` and `missing.txt`", encoding="utf-8")
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    # The old cwd-based code missed this note-relative dead reference.
+    (cwd / "missing.txt").write_text("wrong directory", encoding="utf-8")
+    monkeypatch.chdir(cwd)
+
+    dead = find_dead_links([home])
+    assert len(dead) == 1
+    assert dead[0]["missing_path"] == "missing.txt"
+    assert dead[0]["resolved_path"] == str(notes / "missing.txt")
+    assert dead[0]["referenced_in"] == str(note)
+
+
+def test_urls_with_file_suffixes_and_mailto_are_not_local_paths(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "note.md").write_text(
+        "[app](https://example.com/app.min.js) "
+        "[image](https://cdn.example.com/image.png) "
+        "`mailto:person@example.com` `data:text/plain,hello.txt` "
+        "`actual-missing.txt`",
+        encoding="utf-8")
+    dead = find_dead_links([home])
+    assert [d["missing_path"] for d in dead] == ["actual-missing.txt"]
