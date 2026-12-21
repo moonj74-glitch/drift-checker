@@ -120,3 +120,50 @@ def test_dead_links_resolve_relative_to_note_not_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir("/")  # CWD must not affect resolution
     dead = find_dead_links([tmp_path])
     assert [d["missing_path"] for d in dead] == ["gone.txt"]
+
+
+def test_relative_refs_escaping_root_never_probed(tmp_path, monkeypatch):
+    from pathlib import Path
+    from drift_checker.scan import find_dead_links, find_unverified_links
+    a = tmp_path / "homeA"
+    (a / "notes").mkdir(parents=True)
+    (a / "song").mkdir()
+    (a / "song" / "target.txt").write_text("data")
+    refs = [
+        r"..\..\OneDrive\synthetic-only.txt",   # OneDrive via .. escape
+        r"..\..\outside.txt",                    # escapes the scan root
+        r"..\song\target.txt",                    # legitimately within root via ..
+    ]
+    (a / "notes" / "note.md").write_text("\n".join(f"see `{r}`" for r in refs) + "\n")
+
+    probed = []
+    real_exists = Path.exists
+    def spy_exists(self):
+        probed.append(str(self))
+        return real_exists(self)  # spy only; forbidden refs must never reach this call
+    monkeypatch.setattr(Path, "exists", spy_exists)
+    dead = find_dead_links([a])
+    unv = find_unverified_links([a])
+    monkeypatch.undo()
+
+    for pth in probed:
+        low = pth.lower().replace("\\", "/")
+        assert "onedrive" not in low, pth
+        assert not low.startswith("/tmp") or str(a).lower().replace("\\", "/") in low or low.startswith(str(tmp_path).lower().replace("\\", "/")), pth
+        # every probe must stay inside the approved root
+        assert low.startswith(str(a).lower().replace("\\", "/") + "/"), pth
+    unv_paths = {u["path"] for u in unv}
+    assert r"..\..\OneDrive\synthetic-only.txt" in unv_paths
+    assert r"..\..\outside.txt" in unv_paths
+    # within-root ../ ref is probed and NOT dead (target exists), not unverified
+    assert r"..\song\target.txt" not in unv_paths
+    assert dead == []
+
+
+def test_relative_missing_within_root_still_dead(tmp_path):
+    from drift_checker.scan import find_dead_links
+    a = tmp_path / "homeA"
+    (a / "notes").mkdir(parents=True)
+    (a / "notes" / "note.md").write_text("see `..\\gone.txt`\n")
+    dead = find_dead_links([a])
+    assert [d["missing_path"] for d in dead] == [r"..\gone.txt"]

@@ -79,9 +79,26 @@ def _classify_ref(ref: str, note: Path, roots: list):
             if norm == rn or norm.startswith(rn + os.sep):
                 return ("approved_abs", Path(ref))
         return ("unverified", "absolute path outside the approved scan roots is never probed")
+    if re.match(r"^[A-Za-z]:", ref):
+        # Drive-relative form (C:foo) - never probed.
+        return ("unverified", "drive-relative path is never probed")
     if "." in Path(ref).suffix and len(Path(ref).suffix) <= 5:
         # Relative refs resolve against the note's own folder, not the CWD.
-        return ("relative", note.parent / ref)
+        # Containment is decided by PURE STRING normalization: the resolved
+        # candidate must stay inside an approved scan root, and any OneDrive
+        # component (any variant) is rejected outright. No exists()/resolve()
+        # call is ever made for refs that escape the root.
+        rel = ref.replace("\\", "/")
+        comps = [c.lower() for c in rel.split("/") if c not in ("", ".")]
+        if any(c == "onedrive" or c.startswith("onedrive") for c in comps):
+            return ("unverified", "OneDrive-synced path is never probed")
+        candidate = _norm(str(note.parent) + "/" + rel)
+        for r in roots:
+            rn = _norm(str(r))
+            if candidate == rn or candidate.startswith(rn + os.sep):
+                # Return the normalized join so backslash refs also resolve on POSIX.
+                return ("relative", Path(os.path.normpath(str(note.parent) + "/" + rel)))
+        return ("unverified", "relative path escapes the approved scan roots and is never probed")
     return ("skip", None)  # e.g. URI fragments like /v1/images/...
 
 
