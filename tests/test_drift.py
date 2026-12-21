@@ -238,9 +238,10 @@ def test_linked_root_and_ancestors_never_traversed_mock(tmp_path, monkeypatch):
         scandir_calls.append(str(p))
         return real_scandir(p)
     real_lstat = os.lstat
+    norm = lambda q: os.path.normcase(os.path.normpath(str(q)))
     def fake_lstat(p):
         st = real_lstat(p)  # let FileNotFoundError propagate unchanged
-        if str(p) == str(rootlink):
+        if norm(p) == norm(rootlink):  # normalized: Windows case-insensitive spellings
             # pretend the metadata says: symlink
             return os.stat_result((statmod.S_IFLNK | 0o777,) + st[1:])
         return st
@@ -354,3 +355,86 @@ def test_validate_root_arg_and_cli_guard(tmp_path, monkeypatch):
         assert rc_ok == 0 and calls[0] == str(good)  # root passed the guard first, then approved()
     finally:
         sys.stderr = old
+
+
+
+def test_lexical_rejects_make_zero_metadata_calls(monkeypatch):
+    """Forbidden roots must be refused by PURE LEXICAL checks with ZERO lstat calls -
+    no metadata access at all before the transcriber allowlist would even run."""
+    import os
+    from drift_checker.scan import validate_root_arg, _lexical_root_check
+    calls = []
+    real_lstat = os.lstat
+    def spy_lstat(p):
+        calls.append(str(p))
+        return real_lstat(p)
+    monkeypatch.setattr(os, "lstat", spy_lstat)
+    forbidden = [
+        r"C:\synthetic-outside-approved-home\x",
+        r"//server/share",
+        r"\\server\share",
+        r"C:\Users\jason\OneDrive\Documents",
+        r"C:\Users\jason\OneDrive - Personal\x",
+        r"C:\a:b\c",
+        r"D:\other-drive",
+        r"C:\a\..\b",
+        r"C:\a\b. ",
+        r"https://example.org/x",
+    ]
+    for f in forbidden:
+        ok, reason = validate_root_arg(f, home_prefixes=[r"C:\Users\jason\AI-Development-Team"])
+        assert ok is False, f
+    assert calls == [], f"lexical stage must not touch metadata, got {calls}"
+    monkeypatch.undo()
+
+
+def test_linked_ancestor_blocks_descendant_lstat(tmp_path, monkeypatch):
+    """Fully mocked metadata trace: a linked ancestor must stop the component walk
+    BEFORE any lstat of a descendant below the link."""
+    import os, stat as statmod
+    from drift_checker.scan import validate_root_arg
+    base = tmp_path / "home"
+    base.mkdir()
+    link = base / "linked"
+    os.symlink(tmp_path, link)
+    child = link / "child" / "deep"
+
+    calls = []
+    real_lstat = os.lstat
+    def fake_lstat(p):
+        calls.append(os.path.normcase(os.path.normpath(str(p))))
+        st = real_lstat(p)
+        return st
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    ok, reason = validate_root_arg(str(child))
+    monkeypatch.undo()
+    assert ok is False and "symlink" in reason
+    norm_child = os.path.normcase(os.path.normpath(str(child)))
+    below = [c for c in calls if c.startswith(os.path.normcase(os.path.normpath(str(link))) + os.sep)]
+    assert below == [], f"descendant lstat below the link happened: {below}"
+    assert any(c == os.path.normcase(os.path.normpath(str(link))) for c in calls)  # link itself was checked
+
+
+def test_safe_probe_absolute_ref_dotdot_normalized(tmp_path):
+    """Absolute refs with raw dotdot: containment and probed path must be the same
+    normalized path - no false approval of an escaping ref."""
+    from pathlib import Path
+    from drift_checker.scan import _safe_probe, _classify_ref
+    a = tmp_path / "homeA"
+    (a / "song").mkdir(parents=True)
+    (a / "song" / "t.txt").write_text("x")
+    outside = tmp_path / "outside.txt"; outside.write_text("secret")
+    note = a / "song" / "note.md"; note.write_text("x")
+    # absolute ref with dotdot that lexically escapes the root but whose raw form differs
+    ref = str(a / "song" / ".." / ".." / "outside.txt")
+    kind, val = _classify_ref(ref, note, [a])
+    assert kind == "unverified", f"escaping dotdot abs ref must not be approved, got {kind}"
+    ok, reason = _safe_probe(Path(ref), [a])
+    assert ok is False
+    # within-root dotdot absolute ref stays approved and probed path is normalized
+    ref2 = str(a / "song" / ".." / "song" / "t.txt")
+    kind2, val2 = _classify_ref(ref2, note, [a])
+    assert kind2 == "approved_abs"
+    assert str(val2) == os.path.normpath(ref2) if (os := __import__("os")) else False
+    ok2, _ = _safe_probe(val2, [a])
+    assert ok2 is True

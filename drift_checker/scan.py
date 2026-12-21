@@ -58,27 +58,77 @@ def _ancestors_no_links(path_str: str) -> bool:
     return True
 
 
-def validate_root_arg(raw) -> tuple:
-    """Pre-flight guard for a CLI root argument, run BEFORE any path resolving
-    (approved()/realpath) or traversal. Lexical local absolute path only - never a
-    URL or UNC/network path - and the root plus all its ancestors must exist with
-    readable, link-free metadata. Returns (ok, reason)."""
+def _lexical_root_check(raw, home_prefixes=()) -> tuple:
+    r"""Pure STRING validation of a root argument. Makes ZERO metadata calls
+    (no lstat/stat/resolve/probe). On Windows the drive-letter form only: C:\ or
+    C:/, no other drive, no extra colons. No URLs, no UNC (backslash or
+    forward-slash), no OneDrive component (any variant), no dotdot component, no
+    trailing space/dot component, and - when the transcriber home root(s) are
+    known - the path must be inside one of them. Returns (ok, reason)."""
     p = str(raw)
-    if "://" in p or UNC_PATH.match(p):
-        return False, "root must be a local absolute path, not a URL or network path"
-    if not (os.path.isabs(p) or DRIVE_PATH.match(p)):
+    if "://" in p or p.startswith("//") or p.startswith("\\\\"):
+        return False, "network/URL path is not a local root"
+    if os.name == "nt":
+        m = re.match(r"^([A-Za-z]):[\\/]", p)
+        if not m:
+            return False, "root must be an absolute drive path (C:\\... or C:/...)"
+        if m.group(1).upper() != "C":
+            return False, "only the C: drive is an allowed root"
+        if p.count(":") != 1:
+            return False, "extra colon in path"
+    elif not p.startswith("/"):
         return False, "root must be an absolute local path"
-    try:
-        st = os.lstat(p)
-    except FileNotFoundError:
-        return False, "root does not exist"
-    except OSError:
-        return False, "root metadata denied or unreadable"
-    if _is_reparse(st):
-        return False, "root is a symlink/reparse point and is never traversed"
-    if not _ancestors_no_links(p):
-        return False, "root or one of its ancestors is a symlink/reparse point or has denied metadata"
+    raw_parts = [c for c in p.replace("/", "\\").split("\\") if c and c != ":"]
+    for c in raw_parts:
+        if c == "..":
+            return False, "dotdot component"
+        if c != c.rstrip(" ."):
+            return False, "trailing space or dot in a path component"
+        if c.lower().startswith("onedrive"):
+            return False, "OneDrive-synced path"
+    if home_prefixes:
+        np = _norm(p)
+        homes = [h for h in home_prefixes if h]
+        if homes and not any(np == _norm(str(h)) or np.startswith(_norm(str(h)) + os.sep) for h in homes):
+            return False, "outside the allowed home root"
     return True, None
+
+
+def _component_guard(path_str: str) -> tuple:
+    """lstat component-by-component FROM THE ANCHOR DOWN toward the path, stopping
+    at the first link/reparse point, denial, or missing component. Never lstats a
+    descendant ahead of its ancestors. Returns (ok, reason)."""
+    norm = os.path.normpath(path_str)
+    anchor, rest = os.path.splitdrive(norm)
+    if anchor:
+        cur = anchor + os.sep
+    elif norm.startswith(os.sep):
+        cur = os.sep
+    else:
+        cur = ""
+    for comp in [c for c in rest.split(os.sep) if c]:
+        cur = cur + comp if not cur.endswith(os.sep) else cur + comp
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return False, "missing component: " + comp
+        except OSError:
+            return False, "metadata denied at component: " + comp
+        if _is_reparse(st):
+            return False, "symlink/reparse point at component: " + comp
+        cur = cur + os.sep
+    return True, None
+
+
+def validate_root_arg(raw, home_prefixes=()) -> tuple:
+    """Pre-flight guard for a CLI root argument, run BEFORE any resolving
+    (approved()/realpath) or traversal. Stage 1 is pure lexical (zero metadata
+    calls); stage 2 walks components from the anchor down with lstat only,
+    stopping at the first problem. Returns (ok, reason)."""
+    ok, reason = _lexical_root_check(raw, home_prefixes)
+    if not ok:
+        return False, reason
+    return _component_guard(str(raw))
 
 
 def iter_files(root: Path):
@@ -189,14 +239,14 @@ def _classify_ref(ref: str, note: Path, roots: list):
         for r in roots:
             rn = _norm(str(r))
             if norm == rn or norm.startswith(rn + os.sep):
-                return ("approved_abs", Path(ref))
+                return ("approved_abs", Path(os.path.normpath(ref)))  # probed path == normalized containment path
         return ("unverified", "absolute path outside the approved scan roots is never probed")
     if ref.startswith("/"):
         norm = _norm(ref)
         for r in roots:
             rn = _norm(str(r))
             if norm == rn or norm.startswith(rn + os.sep):
-                return ("approved_abs", Path(ref))
+                return ("approved_abs", Path(os.path.normpath(ref)))
         return ("unverified", "absolute path outside the approved scan roots is never probed")
     if re.match(r"^[A-Za-z]:", ref):
         # Drive-relative form (C:foo) - never probed.

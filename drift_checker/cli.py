@@ -8,6 +8,7 @@ stale same-name copies when comparing two homes. Writes one Notes-Rule report.
 from __future__ import annotations
 
 import argparse
+import os
 import datetime as dt
 import json
 import sys
@@ -63,11 +64,14 @@ def main(argv=None) -> int:
     s.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
 
-    # Validate root arguments BEFORE approved() can resolve them: lexical local
-    # absolute path, existing, link-free root and ancestors. No resolving or
-    # traversal happens before this guard passes.
+    # Validate root arguments BEFORE approved() can resolve them. Stage 1 is pure
+    # lexical validation against the transcriber home contract (zero metadata
+    # calls); stage 2 walks components with lstat from the anchor down. No
+    # resolving or traversal happens before this guard passes.
+    _root = getattr(t, "ROOT", None)
+    home_prefixes = ([str(_root)] if isinstance(_root, (str, os.PathLike)) else [str(x) for x in _root]) if _root else []
     for r in list(a.roots) + ([a.home2] if a.home2 else []):
-        ok, reason = validate_root_arg(r)
+        ok, reason = validate_root_arg(r, home_prefixes)
         if not ok:
             print(f"drift-checker: refusing root {r!r}: {reason}", file=sys.stderr)
             return 2
