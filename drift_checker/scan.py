@@ -31,10 +31,38 @@ def _is_reparse(st) -> bool:
     return False
 
 
+def _ancestors_no_links(path_str: str) -> bool:
+    """True only if EVERY component from the filesystem root down to path_str
+    (inclusive) is free of symlinks/reparse points. lstat only - never stat,
+    never follows. Missing intermediate components are fine (nothing to follow)."""
+    norm = os.path.normpath(path_str)
+    anchor, rest = os.path.splitdrive(norm)
+    if anchor:
+        cur = anchor + os.sep          # Windows drive anchor, e.g. C:\
+    elif norm.startswith(os.sep):
+        cur = os.sep                  # POSIX absolute root
+    else:
+        cur = ""                      # relative path: walk components from CWD
+    parts = [c for c in rest.split(os.sep) if c]
+    for comp in parts:
+        cur = cur + comp if not cur.endswith(os.sep) else cur + comp
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return True  # missing component: nothing there to follow
+        if _is_reparse(st):
+            return False
+        cur = cur + os.sep
+    return True
+
+
 def iter_files(root: Path):
-    """Fail-closed no-follow traversal: never descends into or yields anything
+    """Fail-closed no-follow traversal: the root itself AND its ancestors are
+    lstat-checked before any scandir; never descends into or yields anything
     behind a symlink / reparse point. scandir + lstat-style metadata only."""
     root = Path(root)
+    if not _ancestors_no_links(str(root)):
+        return  # root or an ancestor is a link/reparse point: never traversed
     stack = [root]
     while stack:
         d = stack.pop()
@@ -73,6 +101,10 @@ def _safe_probe(target: Path, roots: list):
             break
     if base is None:
         return False, "path escapes the approved scan roots and is never probed"
+    # The approved root itself and its ancestors must be link-free too:
+    # a root that is itself a symlink/reparse point is never probed through.
+    if not _ancestors_no_links(base):
+        return False, "the approved scan root or one of its ancestors is a symlink/reparse point and is never probed"
     # Walk components from the root boundary downward with lstat metadata only.
     rel = norm[len(base):].lstrip(os.sep)
     cur = base

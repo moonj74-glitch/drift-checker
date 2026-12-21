@@ -179,7 +179,15 @@ def test_reparse_points_never_traversed_or_probed(tmp_path, monkeypatch):
     outside.mkdir()
     (outside / "secret.txt").write_text("do not read")
     (a / "real.txt").write_text("normal")
-    os.symlink(outside, a / "notes" / "link")  # symlink inside root pointing outside
+    try:
+        os.symlink(outside, a / "notes" / "link")  # symlink inside root pointing outside
+    except OSError as e:
+        # Windows without symlink privilege (WinError 1314) or restricted FS:
+        # skip gracefully; the mock test below still proves no-follow behavior.
+        try:
+            import pytest; pytest.skip(f"symlink creation unavailable: {e}")
+        except Exception:
+            print(f"SKIP symlink creation unavailable: {e}"); return
     (a / "notes" / "note.md").write_text(
         "see `link/secret.txt`, `real.txt`, `missing.txt`, `..\\song\\target.txt`\n")
     (a / "song").mkdir()
@@ -211,3 +219,49 @@ def test_reparse_points_never_traversed_or_probed(tmp_path, monkeypatch):
     assert r"..\song\target.txt" not in dead_paths and r"..\song\target.txt" not in unv_paths
     result = scan([a])
     assert any("link/secret.txt" in u["path"] for u in result["unverified_links"])
+
+
+def test_linked_root_and_ancestors_never_traversed_mock(tmp_path, monkeypatch):
+    """Synthetic metadata mock: a root that is itself a symlink must never be
+    scandir'd, and _safe_probe through it must fail closed - lstat only, no follow."""
+    import os, stat as statmod
+    from pathlib import Path
+    from drift_checker import scan as scanmod
+
+    rootlink = tmp_path / "rootlink"          # exists on disk, but metadata mock says symlink
+    rootlink.mkdir()
+    target = rootlink / "secret.txt"
+
+    scandir_calls = []
+    real_scandir = os.scandir
+    def spy_scandir(p):
+        scandir_calls.append(str(p))
+        return real_scandir(p)
+    real_lstat = os.lstat
+    def fake_lstat(p):
+        try:
+            st = real_lstat(p)
+        except OSError:
+            raise OSError("missing")
+        if str(p) == str(rootlink):
+            # pretend the metadata says: symlink
+            return os.stat_result((statmod.S_IFLNK | 0o777,) + st[1:])
+        return st
+    monkeypatch.setattr(os, "scandir", spy_scandir)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+
+    files = list(scanmod.iter_files(rootlink))
+    assert files == []
+    assert not any(str(rootlink) == c or c.startswith(str(rootlink)) for c in scandir_calls), scandir_calls
+
+    ok, reason = scanmod._safe_probe(target, [rootlink])
+    assert ok is False and "never probed" in reason
+    # normal approved directory still passes
+    real = tmp_path / "realroot"; real.mkdir()
+    (real / "f.txt").write_text("x")
+    ok2, _ = scanmod._safe_probe(real / "f.txt", [real])
+    assert ok2 is True
+    # missing reference inside a real root stays probeable (reported dead, not followed)
+    ok3, _ = scanmod._safe_probe(real / "missing.txt", [real])
+    assert ok3 is True
+    monkeypatch.undo()
