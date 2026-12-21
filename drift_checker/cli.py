@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "local-tape-transcr
 import transcriber as t  # approved-path rules
 
 from . import __version__
-from .scan import scan
+from .scan import scan, validate_root_arg
 
 
 def report_text(result: dict) -> str:
@@ -63,6 +63,14 @@ def main(argv=None) -> int:
     s.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
 
+    # Validate root arguments BEFORE approved() can resolve them: lexical local
+    # absolute path, existing, link-free root and ancestors. No resolving or
+    # traversal happens before this guard passes.
+    for r in list(a.roots) + ([a.home2] if a.home2 else []):
+        ok, reason = validate_root_arg(r)
+        if not ok:
+            print(f"drift-checker: refusing root {r!r}: {reason}", file=sys.stderr)
+            return 2
     roots = [t.approved(r, exists=True, folder=True) for r in a.roots]
     home2 = t.approved(a.home2, exists=True, folder=True) if a.home2 else None
     result = scan(roots, home2=str(home2) if home2 else None)

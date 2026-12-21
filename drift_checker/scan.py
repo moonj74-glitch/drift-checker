@@ -48,12 +48,37 @@ def _ancestors_no_links(path_str: str) -> bool:
         cur = cur + comp if not cur.endswith(os.sep) else cur + comp
         try:
             st = os.lstat(cur)
+        except FileNotFoundError:
+            return True  # genuinely absent: nothing there to follow
         except OSError:
-            return True  # missing component: nothing there to follow
+            return False  # denied/unreadable metadata: fail closed, never followed
         if _is_reparse(st):
             return False
         cur = cur + os.sep
     return True
+
+
+def validate_root_arg(raw) -> tuple:
+    """Pre-flight guard for a CLI root argument, run BEFORE any path resolving
+    (approved()/realpath) or traversal. Lexical local absolute path only - never a
+    URL or UNC/network path - and the root plus all its ancestors must exist with
+    readable, link-free metadata. Returns (ok, reason)."""
+    p = str(raw)
+    if "://" in p or UNC_PATH.match(p):
+        return False, "root must be a local absolute path, not a URL or network path"
+    if not (os.path.isabs(p) or DRIVE_PATH.match(p)):
+        return False, "root must be an absolute local path"
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return False, "root does not exist"
+    except OSError:
+        return False, "root metadata denied or unreadable"
+    if _is_reparse(st):
+        return False, "root is a symlink/reparse point and is never traversed"
+    if not _ancestors_no_links(p):
+        return False, "root or one of its ancestors is a symlink/reparse point or has denied metadata"
+    return True, None
 
 
 def iter_files(root: Path):
@@ -113,8 +138,10 @@ def _safe_probe(target: Path, roots: list):
             cur = cur + os.sep + comp
             try:
                 st = os.lstat(cur)
-            except OSError:
+            except FileNotFoundError:
                 return True, None  # missing path: safe to report as dead, nothing to follow
+            except OSError:
+                return False, "metadata denied or unreadable; the path is never probed"  # fail closed
             if _is_reparse(st):
                 return False, "path crosses a symlink/reparse point and is never probed"
     return True, None

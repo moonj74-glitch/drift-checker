@@ -239,10 +239,7 @@ def test_linked_root_and_ancestors_never_traversed_mock(tmp_path, monkeypatch):
         return real_scandir(p)
     real_lstat = os.lstat
     def fake_lstat(p):
-        try:
-            st = real_lstat(p)
-        except OSError:
-            raise OSError("missing")
+        st = real_lstat(p)  # let FileNotFoundError propagate unchanged
         if str(p) == str(rootlink):
             # pretend the metadata says: symlink
             return os.stat_result((statmod.S_IFLNK | 0o777,) + st[1:])
@@ -250,9 +247,11 @@ def test_linked_root_and_ancestors_never_traversed_mock(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "scandir", spy_scandir)
     monkeypatch.setattr(os, "lstat", fake_lstat)
 
+    import os as _os
+    norm = lambda q: _os.path.normcase(_os.path.normpath(str(q)))
     files = list(scanmod.iter_files(rootlink))
     assert files == []
-    assert not any(str(rootlink) == c or c.startswith(str(rootlink)) for c in scandir_calls), scandir_calls
+    assert not any(norm(c) == norm(rootlink) or norm(c).startswith(norm(rootlink) + _os.sep) for c in scandir_calls), scandir_calls
 
     ok, reason = scanmod._safe_probe(target, [rootlink])
     assert ok is False and "never probed" in reason
@@ -265,3 +264,93 @@ def test_linked_root_and_ancestors_never_traversed_mock(tmp_path, monkeypatch):
     ok3, _ = scanmod._safe_probe(real / "missing.txt", [real])
     assert ok3 is True
     monkeypatch.undo()
+
+
+
+def test_denied_metadata_fails_closed_never_probed(tmp_path, monkeypatch):
+    """PermissionError (or any non-FileNotFoundError OSError) on lstat must fail
+    closed: _safe_probe refuses, _ancestors_no_links refuses, nothing is probed."""
+    import os
+    from pathlib import Path
+    from drift_checker import scan as scanmod
+
+    a = tmp_path / "homeA"
+    (a / "notes").mkdir(parents=True)
+    (a / "notes" / "note.md").write_text("see `locked/secret.txt` and `gone.txt`\n")
+
+    real_lstat = os.lstat
+    def fake_lstat(p):
+        if str(p).endswith("locked"):
+            raise PermissionError(13, "Permission denied", str(p))
+        return real_lstat(p)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+
+    probed = []
+    real_exists = Path.exists
+    def spy_exists(self):
+        probed.append(str(self))
+        return real_exists(self)
+    monkeypatch.setattr(Path, "exists", spy_exists)
+
+    ok, reason = scanmod._safe_probe(a / "notes" / "locked" / "secret.txt", [a])
+    assert ok is False and "denied" in reason
+    assert scanmod._ancestors_no_links(str(a / "notes" / "locked")) is False
+    dead = scanmod.find_dead_links([a])
+    unv = scanmod.find_unverified_links([a])
+    monkeypatch.undo()
+    assert not any("locked" in p for p in probed), probed  # never probed
+    assert any("locked/secret.txt" in u["path"] for u in unv)  # recorded unverified
+    # missing child semantics preserved: gone.txt is still dead
+    assert any(d["missing_path"] == "gone.txt" for d in dead)
+
+
+def test_validate_root_arg_and_cli_guard(tmp_path, monkeypatch):
+    """CLI must validate roots (lexical absolute, existing, link-free, ancestors)
+    BEFORE transcriber.approved() resolves anything; normal roots still work."""
+    import os, sys, io
+    from pathlib import Path
+    from drift_checker import scan as scanmod
+    from drift_checker import cli
+
+    good = tmp_path / "homeA"; good.mkdir()
+    missing = tmp_path / "nope"
+    assert scanmod.validate_root_arg(str(good))[0] is True
+    assert scanmod.validate_root_arg(str(missing))[0] is False
+    assert scanmod.validate_root_arg("relative/path")[0] is False
+    assert scanmod.validate_root_arg("https://example.org/x")[0] is False
+    assert scanmod.validate_root_arg("\\\\server\\share")[0] is False
+
+    # linked root refused
+    link = tmp_path / "rootlink"
+    try:
+        os.symlink(good, link)
+    except OSError:
+        link = None
+    if link is not None:
+        assert scanmod.validate_root_arg(str(link))[0] is False
+
+    # CLI: approved() must NOT be called when the guard refuses; must be called after for good roots
+    calls = []
+    real_approved = cli.t.approved
+    def spy_approved(p, exists=True, folder=False):
+        calls.append(str(p))
+        return real_approved(p, exists=exists, folder=folder)
+    monkeypatch.setattr(cli.t, "approved", spy_approved)
+    err = io.StringIO(); old = sys.stderr; sys.stderr = err
+    try:
+        rc_missing = cli.main(["scan", "--roots", str(missing)])
+        assert rc_missing == 2 and calls == [], "approved() ran before the root guard"
+        assert "refusing root" in err.getvalue()
+        calls.clear(); err.truncate(0); err.seek(0)
+        rc_rel = cli.main(["scan", "--roots", "relative/path"])
+        assert rc_rel == 2 and calls == []
+        if link is not None:
+            calls.clear(); err.truncate(0); err.seek(0)
+            rc_link = cli.main(["scan", "--roots", str(link)])
+            assert rc_link == 2 and calls == [], "approved() resolved the linked root before the guard"
+        # normal root: guard passes first, then approved() runs
+        calls.clear()
+        rc_ok = cli.main(["scan", "--roots", str(good), "--json"])
+        assert rc_ok == 0 and calls[0] == str(good)  # root passed the guard first, then approved()
+    finally:
+        sys.stderr = old
