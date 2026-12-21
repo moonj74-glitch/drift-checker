@@ -51,3 +51,13 @@ def test_report_is_notes_rule_format(tmp_path):
     text = report_text(result)
     assert text.startswith("# NOTES - Drift Checker - ") and "read-only" in text.lower()
     assert "Duplicates: 1" in text and "Dead path references" in text
+
+
+def test_dead_links_resolve_relative_to_note_not_cwd(tmp_path, monkeypatch):
+    from drift_checker.scan import find_dead_links
+    sub = tmp_path / "notes"; sub.mkdir()
+    (sub / "target.txt").write_text("data")
+    (sub / "note.md").write_text("see `target.txt`, [r](https://example.org/report.md), `gone.txt`\n")
+    monkeypatch.chdir("/")  # CWD must not affect resolution
+    dead = find_dead_links([tmp_path])
+    assert [d["missing_path"] for d in dead] == ["gone.txt"]

@@ -59,6 +59,8 @@ def find_dead_links(roots: list) -> list[dict]:
                 # Only check local paths: Windows drive paths, or relative paths
                 # with a file extension. URI fragments like /v1/images/... are not
                 # local links and must not be flagged.
+                if "://" in ref:
+                    continue  # URL, never a local path even with a file suffix
                 is_local = bool(re.match(r"^[A-Za-z]:\\", ref)) or (
                     not ref.startswith("/") and "." in Path(ref).suffix and len(Path(ref).suffix) <= 5)
                 if not is_local:
@@ -67,7 +69,9 @@ def find_dead_links(roots: list) -> list[dict]:
                 if key in seen:
                     continue
                 seen.add(key)
-                if not Path(ref).exists():
+                # Relative refs resolve against the note's own folder, not the CWD.
+                target = Path(ref) if (ref.startswith("/") or re.match(r"^[A-Za-z]:\\", ref)) else p.parent / ref
+                if not target.exists():
                     dead.append({"referenced_in": str(p), "missing_path": ref})
     return dead
 
