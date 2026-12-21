@@ -1,4 +1,4 @@
-from drift_checker.scan import find_dead_links, find_duplicates, scan
+from drift_checker.scan import find_dead_links, find_unverified_links, find_duplicates, scan
 from drift_checker.cli import report_text
 
 
@@ -27,8 +27,67 @@ def test_dead_links_found(tmp_path):
     a = make_home(tmp_path)
     dead = find_dead_links([a])
     paths = {d["missing_path"] for d in dead}
-    assert "C:\\missing\\gone.txt" in paths and "C:\\other\\nope.md" in paths
+    # Absolute drive paths outside the approved roots are NOT probed/flagged dead;
+    # they are reported unverified instead.
+    assert not any(p.startswith("C:") for p in paths)
     assert not any(p.startswith("/") for p in paths)  # URI fragments are not local links
+
+
+def test_nonapproved_refs_recorded_unverified_and_never_probed(tmp_path, monkeypatch):
+    from pathlib import Path
+    from drift_checker.scan import find_dead_links, find_unverified_links, scan
+    a = tmp_path / "homeA"
+    a.mkdir()
+    refs = [
+        r"E:\recordings\take1.wav",
+        r"\\fileserver\share\mix.txt",
+        r"C:\Users\jason\OneDrive\Documents\song.md",
+        "E:/forward/slash/take2.wav",
+        r"C:\missing\gone.txt",
+    ]
+    body = "\n".join(f"see `{r}`" for r in refs) + "\n"
+    (a / "note.md").write_text(body, encoding="utf-8")
+
+    probed = []
+    real_exists = Path.exists
+    def spy_exists(self):
+        probed.append(str(self))
+        return real_exists(self)
+    monkeypatch.setattr(Path, "exists", spy_exists)
+
+    dead = find_dead_links([a])
+    unv = find_unverified_links([a])
+    monkeypatch.undo()
+
+    # No probe of any non-approved reference (no E:, UNC, or OneDrive path touched).
+    for pth in probed:
+        low = pth.lower()
+        assert not low.startswith("e:"), pth
+        assert not pth.startswith("\\"), pth
+        assert "onedrive" not in low, pth
+    # All five refs recorded as unverified with a reason; none flagged dead.
+    unv_paths = {u["path"] for u in unv}
+    for r in refs:
+        assert r in unv_paths, r
+    assert all(u["status"] == "unverified" and u["reason"] for u in unv)
+    assert dead == []
+    # scan() surfaces the unverified list alongside dead links.
+    result = scan([a])
+    assert len(result["unverified_links"]) == len(refs) and result["dead_links"] == []
+
+
+def test_approved_root_absolute_refs_still_checked(tmp_path):
+    from drift_checker.scan import find_dead_links
+    a = tmp_path / "homeA"
+    (a / "song").mkdir(parents=True)
+    (a / "song" / "exists.txt").write_text("data")
+    note = a / "note.md"
+    # Absolute refs INSIDE the approved scan root are still probed.
+    note.write_text(f"see `{a / 'song' / 'exists.txt'}` and `{a / 'song' / 'missing.txt'}`\n")
+    dead = find_dead_links([a])
+    missing = {d["missing_path"] for d in dead}
+    assert str(a / "song" / "missing.txt") in missing
+    assert str(a / "song" / "exists.txt") not in missing
 
 
 def test_home_compare_stale_and_only_in(tmp_path):

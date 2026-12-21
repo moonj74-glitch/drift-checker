@@ -38,6 +38,11 @@ def report_text(result: dict) -> str:
     lines.append(f"## Dead path references in notes: {len(dead)}")
     for d in dead[:50]:
         lines.append(f"- `{d['missing_path']}` referenced in `{d['referenced_in']}`")
+    unv = result.get("unverified_links", [])
+    lines.append("")
+    lines.append(f"## Unverified references (never probed, check by hand): {len(unv)}")
+    for u in unv[:50]:
+        lines.append(f"- `{u['path']}` referenced in `{u['referenced_in']}` - {u['reason']}")
     cmp_ = result.get("home_compare")
     if cmp_:
         lines += ["", f"## Home compare: {len(cmp_['stale_copies'])} stale copies, "
@@ -69,7 +74,8 @@ def main(argv=None) -> int:
         out = t.approved(str(roots[0] / f"NOTES - Drift Checker - {dt.date.today().isoformat()}.md"), exists=False)
     out.write_text(report_text(result), encoding="utf-8")
     if not a.json:
-        print(f"Duplicates: {len(result['duplicates'])}, dead links: {len(result['dead_links'])}; wrote {out}")
+        print(f"Duplicates: {len(result['duplicates'])}, dead links: {len(result['dead_links'])}, "
+              f"unverified (not probed): {len(result.get('unverified_links', []))}; wrote {out}")
     return 0
 
 
