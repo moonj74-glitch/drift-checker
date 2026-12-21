@@ -167,3 +167,47 @@ def test_relative_missing_within_root_still_dead(tmp_path):
     (a / "notes" / "note.md").write_text("see `..\\gone.txt`\n")
     dead = find_dead_links([a])
     assert [d["missing_path"] for d in dead] == [r"..\gone.txt"]
+
+
+def test_reparse_points_never_traversed_or_probed(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from drift_checker.scan import iter_files, find_dead_links, find_unverified_links, scan
+    a = tmp_path / "homeA"
+    outside = tmp_path / "outside"
+    (a / "notes").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "secret.txt").write_text("do not read")
+    (a / "real.txt").write_text("normal")
+    os.symlink(outside, a / "notes" / "link")  # symlink inside root pointing outside
+    (a / "notes" / "note.md").write_text(
+        "see `link/secret.txt`, `real.txt`, `missing.txt`, `..\\song\\target.txt`\n")
+    (a / "song").mkdir()
+    (a / "song" / "target.txt").write_text("data")
+
+    probed = []
+    real_exists = Path.exists
+    def spy_exists(self):
+        probed.append(str(self))
+        return real_exists(self)
+    monkeypatch.setattr(Path, "exists", spy_exists)
+    files = [str(p) for p in iter_files(a)]
+    dead = find_dead_links([a])
+    unv = find_unverified_links([a])
+    monkeypatch.undo()
+
+    # Traversal never descended into the symlink: secret.txt never listed/read.
+    assert not any("link" in f or "secret" in f for f in files), files
+    assert any(f.endswith("real.txt") for f in files)
+    # No exists() probe through the reparse point.
+    assert not any("link" in p for p in probed), probed
+    # link/secret.txt is unverified, never dead; real.txt probed and fine;
+    # missing.txt dead; within-root ../ still probed and fine.
+    unv_paths = {u["path"] for u in unv}
+    assert "link/secret.txt" in unv_paths
+    dead_paths = {d["missing_path"] for d in dead}
+    assert "missing.txt" in dead_paths
+    assert "link/secret.txt" not in dead_paths
+    assert r"..\song\target.txt" not in dead_paths and r"..\song\target.txt" not in unv_paths
+    result = scan([a])
+    assert any("link/secret.txt" in u["path"] for u in result["unverified_links"])

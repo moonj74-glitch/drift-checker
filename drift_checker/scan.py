@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat as _stat
 from pathlib import Path
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
@@ -19,13 +20,72 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _is_reparse(st) -> bool:
+    """True for symlinks and (on Windows) any reparse point: junctions, mount
+    points, OneDrive placeholders. Uses lstat-style metadata only."""
+    if _stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", None)
+    if attrs is not None and attrs & getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+        return True
+    return False
+
+
 def iter_files(root: Path):
-    for p in sorted(Path(root).rglob("*")):
-        if not p.is_file():
+    """Fail-closed no-follow traversal: never descends into or yields anything
+    behind a symlink / reparse point. scandir + lstat-style metadata only."""
+    root = Path(root)
+    stack = [root]
+    while stack:
+        d = stack.pop()
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name)
+        except OSError:
             continue
-        if any(part in SKIP_DIRS for part in p.parts):
-            continue
-        yield p
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)  # lstat semantics, no follow
+            except OSError:
+                continue
+            if _is_reparse(st):
+                continue  # never traverse, read, or probe through reparse points
+            p = Path(e.path)
+            if any(part in SKIP_DIRS for part in p.parts):
+                continue
+            if e.is_dir(follow_symlinks=False):
+                stack.append(p)
+            elif e.is_file(follow_symlinks=False):
+                yield p
+
+
+def _safe_probe(target: Path, roots: list):
+    """No-follow safety check for a candidate probe path. Returns (ok, reason).
+
+    The normalized string must stay inside an approved root AND every component
+    from the root down must be free of symlinks/reparse points (lstat only -
+    no exists()/stat()/open() on the final target)."""
+    norm = _norm(str(target))
+    base = None
+    for r in roots:
+        rn = _norm(str(r))
+        if norm == rn or norm.startswith(rn + os.sep):
+            base = rn
+            break
+    if base is None:
+        return False, "path escapes the approved scan roots and is never probed"
+    # Walk components from the root boundary downward with lstat metadata only.
+    rel = norm[len(base):].lstrip(os.sep)
+    cur = base
+    if rel:
+        for comp in rel.split(os.sep):
+            cur = cur + os.sep + comp
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                return True, None  # missing path: safe to report as dead, nothing to follow
+            if _is_reparse(st):
+                return False, "path crosses a symlink/reparse point and is never probed"
+    return True, None
 
 
 def find_duplicates(roots: list) -> list[dict]:
@@ -123,6 +183,9 @@ def find_dead_links(roots: list) -> list[dict]:
                 if key in seen:
                     continue
                 seen.add(key)
+                ok, why = _safe_probe(val, roots)
+                if not ok:
+                    continue  # recorded by find_unverified_links; never probed
                 if not val.exists():
                     dead.append({"referenced_in": str(p), "missing_path": ref})
     return dead
@@ -144,9 +207,16 @@ def find_unverified_links(roots: list) -> list[dict]:
                 continue
             for m in PATH_PAT.finditer(text):
                 ref = (m.group(1) or m.group(2) or "").strip()
-                kind, reason = _classify_ref(ref, p, roots)
-                if kind != "unverified":
+                kind, val = _classify_ref(ref, p, roots)
+                if kind not in ("unverified", "relative", "approved_abs"):
                     continue
+                if kind in ("relative", "approved_abs"):
+                    ok, why = _safe_probe(val, roots)
+                    if ok:
+                        continue  # legitimately probeable: handled by find_dead_links
+                    reason = why
+                else:
+                    reason = val
                 key = (ref, str(p))
                 if key in seen:
                     continue
