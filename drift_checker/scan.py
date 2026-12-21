@@ -84,8 +84,8 @@ def _lexical_root_check(raw, home_prefixes=()) -> tuple:
             return False, "dotdot component"
         if c != c.rstrip(" ."):
             return False, "trailing space or dot in a path component"
-        if c.lower().startswith("onedrive"):
-            return False, "OneDrive-synced path"
+        if "onedrive" in c.lower():
+            return False, "OneDrive-synced path (component matches)"  # substring rule, same as transcriber
     if home_prefixes:
         np = _norm(p)
         homes = [h for h in home_prefixes if h]
@@ -233,8 +233,8 @@ def _classify_ref(ref: str, note: Path, roots: list):
         return ("unverified", "UNC/network path is never probed")
     if DRIVE_PATH.match(ref):
         parts = [part.lower() for part in ref.replace("/", "\\").split("\\")]
-        if "onedrive" in parts:
-            return ("unverified", "OneDrive-synced path is never probed")
+        if any("onedrive" in part for part in parts):
+            return ("unverified", "OneDrive-synced path is never probed")  # substring rule, same as transcriber
         norm = _norm(ref)
         for r in roots:
             rn = _norm(str(r))
@@ -259,8 +259,8 @@ def _classify_ref(ref: str, note: Path, roots: list):
         # call is ever made for refs that escape the root.
         rel = ref.replace("\\", "/")
         comps = [c.lower() for c in rel.split("/") if c not in ("", ".")]
-        if any(c == "onedrive" or c.startswith("onedrive") for c in comps):
-            return ("unverified", "OneDrive-synced path is never probed")
+        if any("onedrive" in c for c in comps):
+            return ("unverified", "OneDrive-synced path is never probed")  # substring rule, same as transcriber
         candidate = _norm(str(note.parent) + "/" + rel)
         for r in roots:
             rn = _norm(str(r))

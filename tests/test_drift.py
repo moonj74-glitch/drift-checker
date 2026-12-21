@@ -389,30 +389,73 @@ def test_lexical_rejects_make_zero_metadata_calls(monkeypatch):
 
 
 def test_linked_ancestor_blocks_descendant_lstat(tmp_path, monkeypatch):
-    """Fully mocked metadata trace: a linked ancestor must stop the component walk
-    BEFORE any lstat of a descendant below the link."""
+    """Fully MOCKED metadata trace (no real symlink - no WinError 1314): a linked
+    ancestor must stop the component walk BEFORE any lstat of a descendant below it.
+    Deterministic normcase/normpath comparison throughout."""
     import os, stat as statmod
     from drift_checker.scan import validate_root_arg
+    norm = lambda q: os.path.normcase(os.path.normpath(str(q)))
     base = tmp_path / "home"
-    base.mkdir()
     link = base / "linked"
-    os.symlink(tmp_path, link)
     child = link / "child" / "deep"
 
     calls = []
-    real_lstat = os.lstat
     def fake_lstat(p):
-        calls.append(os.path.normcase(os.path.normpath(str(p))))
-        st = real_lstat(p)
-        return st
+        np = norm(p)
+        calls.append(np)
+        if np == norm(link):
+            return os.stat_result((statmod.S_IFLNK | 0o777,) + (0o777,) * 9)  # pretend symlink
+        if np.startswith(norm(link) + os.sep):
+            raise AssertionError("descendant below a link must never be lstat'ed: " + np)
+        # every ancestor of tmp_path and everything inside it is a plain dir, except the link
+        nt = norm(tmp_path)
+        if np == nt or nt.startswith(np + os.sep) or np.startswith(nt + os.sep):
+            return os.stat_result((statmod.S_IFDIR | 0o755,) + (0o755,) * 9)
+        raise FileNotFoundError(np)
     monkeypatch.setattr(os, "lstat", fake_lstat)
     ok, reason = validate_root_arg(str(child))
     monkeypatch.undo()
     assert ok is False and "symlink" in reason
-    norm_child = os.path.normcase(os.path.normpath(str(child)))
-    below = [c for c in calls if c.startswith(os.path.normcase(os.path.normpath(str(link))) + os.sep)]
-    assert below == [], f"descendant lstat below the link happened: {below}"
-    assert any(c == os.path.normcase(os.path.normpath(str(link))) for c in calls)  # link itself was checked
+    assert norm(link) in calls                       # the link itself was checked
+    assert not any(c.startswith(norm(link) + os.sep) for c in calls)  # nothing below it
+
+
+def test_onedrive_substring_rule_zero_metadata_calls(tmp_path, monkeypatch):
+    """Lexical rule aligned with transcriber: ANY case-insensitive 'onedrive'
+    substring in a component is rejected (prefixed/suffixed too), with ZERO
+    metadata calls. Same rule for reference classification where it would probe."""
+    import os
+    from pathlib import Path
+    from drift_checker.scan import validate_root_arg, _classify_ref
+    calls = []
+    real_lstat = os.lstat
+    def spy_lstat(p):
+        calls.append(str(p))
+        return real_lstat(p)
+    monkeypatch.setattr(os, "lstat", spy_lstat)
+    for comp in ["OneDrive", "onedrive-backup", "myonedrivefolder", "xONEDRIVEx"]:
+        ok, _ = validate_root_arg(rf"C:\Users\jason\{comp}\docs")
+        assert ok is False, comp
+    assert calls == [], f"lexical stage must not touch metadata, got {calls}"
+    monkeypatch.undo()
+    # reference classification: a drive-path ref containing a onedrive substring is
+    # unverified (never probed) even if prefixed/suffixed
+    a = tmp_path / "homeA"; a.mkdir()
+    note = a / "note.md"; note.write_text("x")
+    for ref in [r"C:\x\myonedrive\f.txt", r"C:\x\onedrive2\f.txt", "C:/x/OneDriveX/f.txt"]:
+        kind, _ = _classify_ref(ref, note, [a])
+        assert kind == "unverified", ref
+    # relative ref with onedrive substring in a component: unverified, never probed
+    probed = []
+    real_exists = Path.exists
+    def spy_exists(self):
+        probed.append(str(self))
+        return real_exists(self)
+    monkeypatch.setattr(Path, "exists", spy_exists)
+    kind, _ = _classify_ref("sub/onedrive-backup/f.txt", note, [a])
+    monkeypatch.setattr(Path, "exists", real_exists)
+    assert kind == "unverified"
+    assert not any("onedrive" in p.lower() for p in probed)
 
 
 def test_safe_probe_absolute_ref_dotdot_normalized(tmp_path):
