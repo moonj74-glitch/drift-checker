@@ -12,6 +12,9 @@ py -m drift_checker scan --roots C:\...\homeA [--home2 C:\...\homeB] [--out REPO
 ```
 
 Default report: `NOTES - Drift Checker - <date>.md` in the first root.
+Relative path references resolve against the note's own folder, not the
+process working directory; reports include the resolved path. URL/URI schemes
+(including file-like URL suffixes and `mailto:`) are not treated as local paths.
 Skips `.git`, `node_modules`, `__pycache__`, `.venv`, `dist`, `build`, and
 files over 2 GB.
 

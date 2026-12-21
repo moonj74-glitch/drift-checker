@@ -229,6 +229,8 @@ def _classify_ref(ref: str, note: Path, roots: list):
     """
     if "://" in ref:
         return ("url", None)  # URL, never a local path even with a file suffix
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]+:", ref):
+        return ("url", None)  # mailto:, data:, tel: and other URI schemes (a drive letter is one character)
     if UNC_PATH.match(ref):
         return ("unverified", "UNC/network path is never probed")
     if DRIVE_PATH.match(ref):
@@ -296,7 +298,7 @@ def find_dead_links(roots: list) -> list[dict]:
                 if not ok:
                     continue  # recorded by find_unverified_links; never probed
                 if not val.exists():
-                    dead.append({"referenced_in": str(p), "missing_path": ref})
+                    dead.append({"referenced_in": str(p), "missing_path": ref, "resolved_path": str(val)})
     return dead
 
 

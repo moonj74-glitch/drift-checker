@@ -38,7 +38,9 @@ def report_text(result: dict) -> str:
     lines.append("")
     lines.append(f"## Dead path references in notes: {len(dead)}")
     for d in dead[:50]:
-        lines.append(f"- `{d['missing_path']}` referenced in `{d['referenced_in']}`")
+        resolved = d.get("resolved_path")
+        resolution = f" -> `{resolved}`" if resolved and resolved != d["missing_path"] else ""
+        lines.append(f"- `{d['missing_path']}` referenced in `{d['referenced_in']}`{resolution}")
     unv = result.get("unverified_links", [])
     lines.append("")
     lines.append(f"## Unverified references (never probed, check by hand): {len(unv)}")
