@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "local-tape-transcr
 import transcriber as t  # approved-path rules
 
 from . import __version__
-from .scan import scan, validate_root_arg
+from .scan import REPORT_HEADER, scan, validate_root_arg
 
 
 def report_text(result: dict) -> str:
@@ -27,7 +27,7 @@ def report_text(result: dict) -> str:
     dups = result["duplicates"]
     dead = result["dead_links"]
     lines = [
-        f"# NOTES - Drift Checker - {today}",
+        f"{REPORT_HEADER}{today}",
         f"{today} Drift Checker (Vibe, drift-checker {__version__}): read-only scan of {', '.join(result['roots'])}.",
         "Nothing was modified or deleted. Report only.",
         "",

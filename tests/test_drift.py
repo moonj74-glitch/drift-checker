@@ -516,3 +516,21 @@ def test_urls_with_file_suffixes_and_mailto_are_not_local_paths(tmp_path):
         encoding="utf-8")
     dead = find_dead_links([home])
     assert [d["missing_path"] for d in dead] == ["actual-missing.txt"]
+
+
+def test_own_report_is_not_rescanned_as_a_note(tmp_path):
+    """A second scan must not count the first report's path lists as new
+    dead or unverified references (it used to go 2 -> 5 -> 6 dead links)."""
+    home = tmp_path / "home"
+    (home / "sub").mkdir(parents=True)
+    (home / "sub" / "note.md").write_text(
+        "see `gone.txt` and `../sub/also-gone.md`\n", encoding="utf-8")
+    first = scan([home])
+    assert len(first["dead_links"]) == 2
+    (home / "NOTES - Drift Checker - 2026-01-01.md").write_text(report_text(first), encoding="utf-8")
+    # the same report saved under another name (--out) is recognised too
+    (home / "sub" / "my-report.md").write_text(report_text(first), encoding="utf-8")
+    second = scan([home])
+    assert len(second["dead_links"]) == 2
+    assert second["unverified_links"] == []
+    assert {d["referenced_in"] for d in second["dead_links"]} == {str(home / "sub" / "note.md")}

@@ -273,6 +273,16 @@ def _classify_ref(ref: str, note: Path, roots: list):
     return ("skip", None)  # e.g. URI fragments like /v1/images/...
 
 
+REPORT_HEADER = "# NOTES - Drift Checker - "
+
+
+def _is_own_report(text: str) -> bool:
+    """True for a report this tool wrote. Its path lists are output, not
+    references, so re-reading them would count every dead link again (and
+    resolve relative ones against the wrong folder) on each later scan."""
+    return text.lstrip("\ufeff").startswith(REPORT_HEADER)
+
+
 def find_dead_links(roots: list) -> list[dict]:
     """Paths mentioned in notes/markdown files that do not exist on disk."""
     dead = []
@@ -284,6 +294,8 @@ def find_dead_links(roots: list) -> list[dict]:
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
+                continue
+            if _is_own_report(text):
                 continue
             for m in PATH_PAT.finditer(text):
                 ref = (m.group(1) or m.group(2) or "").strip()
@@ -315,6 +327,8 @@ def find_unverified_links(roots: list) -> list[dict]:
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
+                continue
+            if _is_own_report(text):
                 continue
             for m in PATH_PAT.finditer(text):
                 ref = (m.group(1) or m.group(2) or "").strip()
