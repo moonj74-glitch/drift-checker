@@ -9,6 +9,10 @@ from pathlib import Path
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 MAX_HASH_BYTES = 2 * 1024**3  # skip files over 2 GB for hashing
+# A name with no folder in it is only taken for a file when it ends like one ("v1.2.3" does not), and product names never are.
+FILE_TYPES = set(".md .txt .pdf .docx .doc .rtf .odt .xlsx .csv .json .html .htm .css .js .cjs .mjs .ts .tsx .py .ps1 .bat .sh .toml .yaml .yml "
+                 ".xml .ini .log .zip .epub .mp3 .wav .flac .m4a .mp4 .mov .mkv .png .jpg .jpeg .webp .gif .svg .srt .vtt .lrc".split())
+PRODUCT_NAMES = {"node.js", "next.js", "vue.js", "three.js", "react.js", "express.js", "p5.js", "d3.js"}
 PATH_PAT = re.compile(r"(?:`([^`\n]{5,260})`|\[[^\]]*\]\(([^)\n]{5,260})\))")
 
 
@@ -153,10 +157,9 @@ def iter_files(root: Path):
             if _is_reparse(st):
                 continue  # never traverse, read, or probe through reparse points
             p = Path(e.path)
-            if any(part in SKIP_DIRS for part in p.parts):
-                continue
             if e.is_dir(follow_symlinks=False):
-                stack.append(p)
+                if e.name not in SKIP_DIRS:  # below the chosen folder only: the folder itself may sit inside a "dist"
+                    stack.append(p)
             elif e.is_file(follow_symlinks=False):
                 yield p
 
@@ -200,8 +203,13 @@ def _safe_probe(target: Path, roots: list):
 def find_duplicates(roots: list) -> list[dict]:
     """Groups of files with identical content (sha256), across all roots."""
     by_hash: dict[str, list] = {}
+    seen = set()  # a folder given twice, or inside another, is still one copy of each file
     for root in roots:
         for p in iter_files(root):
+            key = _norm(str(p))
+            if key in seen:
+                continue
+            seen.add(key)
             try:
                 if p.stat().st_size > MAX_HASH_BYTES:
                     continue
@@ -253,6 +261,8 @@ def _classify_ref(ref: str, note: Path, roots: list):
     if re.match(r"^[A-Za-z]:", ref):
         # Drive-relative form (C:foo) - never probed.
         return ("unverified", "drive-relative path is never probed")
+    if not re.search(r"[\\/]", ref) and (Path(ref).suffix.lower() not in FILE_TYPES or ref.lower() in PRODUCT_NAMES):
+        return ("skip", None)  # a version number or a product name, not a file
     if "." in Path(ref).suffix and len(Path(ref).suffix) <= 5:
         # Relative refs resolve against the note's own folder, not the CWD.
         # Containment is decided by PURE STRING normalization: the resolved
@@ -354,19 +364,26 @@ def compare_homes(home_a: str, home_b: str) -> dict:
     """Same relative path in both homes with different content = stale copy."""
     a, b = Path(home_a), Path(home_b)
     index_b = {p.relative_to(b).as_posix(): p for p in iter_files(b)}
-    stale, only_a, only_b = [], [], []
+    stale, only_a, only_b, unreadable = [], [], [], []
     for p in iter_files(a):
         rel = p.relative_to(a).as_posix()
         q = index_b.get(rel)
         if q is None:
             only_a.append(rel)
-        elif sha256_file(p) != sha256_file(q):
+            continue
+        try:
+            differs = sha256_file(p) != sha256_file(q)
+        except OSError:
+            unreadable.append(rel)  # locked or refused: say so and go on
+            continue
+        if differs:
             stale.append({"path": rel, "home_a": str(p), "home_b": str(q)})
     seen_a = {p.relative_to(a).as_posix() for p in iter_files(a)}
     for rel in index_b:
         if rel not in seen_a:
             only_b.append(rel)
-    return {"stale_copies": stale, "only_in_a": sorted(only_a), "only_in_b": sorted(only_b)}
+    return {"stale_copies": stale, "only_in_a": sorted(only_a), "only_in_b": sorted(only_b),
+            "unreadable": sorted(unreadable)}
 
 
 def scan(roots: list, home2: str = None) -> dict:

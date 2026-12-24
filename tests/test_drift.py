@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from drift_checker.scan import find_dead_links, find_unverified_links, find_duplicates, scan
 from drift_checker.cli import report_text
 
@@ -534,3 +536,45 @@ def test_own_report_is_not_rescanned_as_a_note(tmp_path):
     assert len(second["dead_links"]) == 2
     assert second["unverified_links"] == []
     assert {d["referenced_in"] for d in second["dead_links"]} == {str(home / "sub" / "note.md")}
+
+
+def test_a_chosen_folder_inside_dist_is_still_scanned(tmp_path):
+    home = tmp_path / "dist" / "build" / "home"
+    (home / "node_modules").mkdir(parents=True)
+    for name in ("a.txt", "b.txt", "node_modules/c.txt"):
+        (home / name).write_text("same words")
+    (home / "note.md").write_text("see `gone.txt`")
+    result = scan([home])
+    assert [sorted(Path(p).name for p in d["paths"]) for d in result["duplicates"]] == [["a.txt", "b.txt"]]
+    assert [d["missing_path"] for d in result["dead_links"]] == ["gone.txt"]
+
+
+def test_the_same_folder_twice_is_not_a_duplicate(tmp_path):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "a.txt").write_text("only one")
+    assert scan([tmp_path, tmp_path, tmp_path / "in"])["duplicates"] == []
+
+
+def test_product_names_and_versions_are_not_missing_files(tmp_path):
+    (tmp_path / "note.md").write_text("`Node.js` `v0.8.14` `player.save` `three.js` `engine.js` `src/thing.xyz`")
+    assert [d["missing_path"] for d in scan([tmp_path])["dead_links"]] == ["engine.js", "src/thing.xyz"]
+
+
+def test_a_locked_file_does_not_end_the_comparison(tmp_path, monkeypatch):
+    import drift_checker.scan as scanmod
+    a, b = tmp_path / "a", tmp_path / "b"
+    for home in (a, b):
+        home.mkdir()
+        for name in ("1-locked.txt", "2-changed.txt"):
+            (home / name).write_text(f"{home.name} {name}")
+    real = scanmod.sha256_file
+
+    def locked(path):
+        if path.name == "1-locked.txt":
+            raise PermissionError(13, "in use")
+        return real(path)
+    monkeypatch.setattr(scanmod, "sha256_file", locked)
+    result = scan([a], home2=str(b))
+    assert result["home_compare"]["unreadable"] == ["1-locked.txt"]
+    assert [s["path"] for s in result["home_compare"]["stale_copies"]] == ["2-changed.txt"]
+    assert "could not be read: `1-locked.txt`" in report_text(result)

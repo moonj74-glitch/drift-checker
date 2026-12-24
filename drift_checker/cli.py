@@ -52,6 +52,8 @@ def report_text(result: dict) -> str:
                        f"{len(cmp_['only_in_a'])} only in A, {len(cmp_['only_in_b'])} only in B"]
         for s in cmp_["stale_copies"][:50]:
             lines.append(f"- stale: `{s['path']}` (A and B differ)")
+        for rel in cmp_["unreadable"][:50]:
+            lines.append(f"- not compared, could not be read: `{rel}`")
     return "\n".join(lines) + "\n"
 
 
