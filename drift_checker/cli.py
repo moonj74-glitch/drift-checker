@@ -72,6 +72,16 @@ def report_text(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def new_file(name) -> Path:
+    """A place for the report, settled before the work starts so a wrong name costs nothing."""
+    out = t.approved(name, exists=False)
+    if out.exists():
+        raise FileExistsError(17, "already there", str(out))
+    if not out.parent.is_dir():
+        raise FileNotFoundError(2, "no such folder", str(out.parent))
+    return out
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="drift-checker", description=__doc__)
     p.add_argument("--version", action="version", version=f"drift-checker {__version__}")
@@ -96,13 +106,10 @@ def main(argv=None) -> int:
             return 2
     roots = [t.approved(r, exists=True, folder=True) for r in a.roots]
     home2 = t.approved(a.home2, exists=True, folder=True) if a.home2 else None
+    out = new_file(a.out if a.out else str(roots[0] / f"NOTES - Drift Checker - {dt.date.today().isoformat()}.md"))
     result = scan(roots, home2=str(home2) if home2 else None)
     if a.json:
         print(json.dumps(result, indent=2))
-    if a.out:
-        out = t.approved(a.out, exists=False)
-    else:
-        out = t.approved(str(roots[0] / f"NOTES - Drift Checker - {dt.date.today().isoformat()}.md"), exists=False)
     out.write_text(report_text(result), encoding="utf-8")
     if not a.json:
         print(f"Duplicates: {len(result['duplicates'])}, dead links: {len(result['dead_links'])}, "
@@ -110,5 +117,29 @@ def main(argv=None) -> int:
     return 0
 
 
+def why(exc) -> str:
+    """The reason a run could not go on, in one plain line."""
+    if isinstance(exc, FileNotFoundError):
+        return f"cannot find {exc.filename or exc}. Check the name and that its folder exists."
+    if isinstance(exc, FileExistsError):
+        return f"{exc.filename or exc} is already there. Nothing was written over it; choose a new name."
+    if isinstance(exc, PermissionError):
+        return f"Windows will not let this program open {exc.filename or exc}. It may be open in another program."
+    if isinstance(exc, UnicodeDecodeError):
+        return "a file it was given is not plain text (UTF-8)."
+    if isinstance(exc, json.JSONDecodeError):
+        return f"a file it was given is empty or is not a finished list (JSON): {exc}"
+    return str(exc) or type(exc).__name__
+
+
+def run(argv=None) -> int:
+    """What people start: a wrong folder, name or file ends in one plain sentence, not a wall of code."""
+    try:
+        return main(argv)
+    except (ValueError, OSError) as exc:
+        print(f"drift-checker stopped: {why(exc)}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())
