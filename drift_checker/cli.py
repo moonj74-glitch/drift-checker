@@ -30,6 +30,7 @@ def report_text(result: dict) -> str:
         f"{REPORT_HEADER}{today}",
         f"{today} Drift Checker (Vibe, drift-checker {__version__}): read-only scan of {', '.join(result['roots'])}.",
         "Nothing was modified or deleted. Report only.",
+        *[f"NOT CHECKED, this folder would not open: `{d}`" for d in result.get("not_opened", [])],
         "",
         f"## Duplicates: {len(dups)} content group(s)",
     ]

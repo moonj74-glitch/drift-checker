@@ -135,10 +135,11 @@ def validate_root_arg(raw, home_prefixes=()) -> tuple:
     return _component_guard(str(raw))
 
 
-def iter_files(root: Path):
+def iter_files(root: Path, not_opened: list | None = None):
     """Fail-closed no-follow traversal: the root itself AND its ancestors are
     lstat-checked before any scandir; never descends into or yields anything
-    behind a symlink / reparse point. scandir + lstat-style metadata only."""
+    behind a symlink / reparse point. scandir + lstat-style metadata only.
+    A folder that would not open is added to `not_opened`: what it holds is not known, not absent."""
     root = Path(root)
     if not _ancestors_no_links(str(root)):
         return  # root or an ancestor is a link/reparse point: never traversed
@@ -148,6 +149,8 @@ def iter_files(root: Path):
         try:
             entries = sorted(os.scandir(d), key=lambda e: e.name)
         except OSError:
+            if not_opened is not None:
+                not_opened.append(d)
             continue
         for e in entries:
             try:
@@ -363,13 +366,23 @@ def find_unverified_links(roots: list) -> list[dict]:
 def compare_homes(home_a: str, home_b: str) -> dict:
     """Same relative path in both homes with different content = stale copy."""
     a, b = Path(home_a), Path(home_b)
-    index_b = {p.relative_to(b).as_posix(): p for p in iter_files(b)}
+    # On Windows "One.md" and "one.md" are one name, so names are matched the way this computer matches them.
+    key = lambda rel: os.path.normcase(rel).replace("\\", "/")  # noqa: E731
+    closed_a, closed_b = [], []
+    index_a = {key(p.relative_to(a).as_posix()): p for p in iter_files(a, closed_a)}
+    index_b = {key(p.relative_to(b).as_posix()): p for p in iter_files(b, closed_b)}
+    closed_a = [key(d.relative_to(a).as_posix()) for d in closed_a]
+    closed_b = [key(d.relative_to(b).as_posix()) for d in closed_b]
+
+    def hidden(name, closed):  # it may well be there, in a folder that would not open
+        return any(d == "." or name.startswith(d + "/") for d in closed)
+
     stale, only_a, only_b, unreadable = [], [], [], []
-    for p in iter_files(a):
+    for name, p in index_a.items():
         rel = p.relative_to(a).as_posix()
-        q = index_b.get(rel)
+        q = index_b.get(name)
         if q is None:
-            only_a.append(rel)
+            (unreadable if hidden(name, closed_b) else only_a).append(rel)
             continue
         try:
             differs = sha256_file(p) != sha256_file(q)
@@ -378,17 +391,21 @@ def compare_homes(home_a: str, home_b: str) -> dict:
             continue
         if differs:
             stale.append({"path": rel, "home_a": str(p), "home_b": str(q)})
-    seen_a = {p.relative_to(a).as_posix() for p in iter_files(a)}
-    for rel in index_b:
-        if rel not in seen_a:
-            only_b.append(rel)
+    for name, q in index_b.items():
+        if name not in index_a:
+            (unreadable if hidden(name, closed_a) else only_b).append(q.relative_to(b).as_posix())
     return {"stale_copies": stale, "only_in_a": sorted(only_a), "only_in_b": sorted(only_b),
             "unreadable": sorted(unreadable)}
 
 
 def scan(roots: list, home2: str = None) -> dict:
+    not_opened = []
+    for r in [*roots, *([home2] if home2 else [])]:
+        for _ in iter_files(r, not_opened):
+            pass
     return {
         "roots": [str(r) for r in roots],
+        "not_opened": sorted({str(d) for d in not_opened}),
         "duplicates": find_duplicates(roots),
         "dead_links": find_dead_links(roots),
         "unverified_links": find_unverified_links(roots),

@@ -578,3 +578,36 @@ def test_a_locked_file_does_not_end_the_comparison(tmp_path, monkeypatch):
     assert result["home_compare"]["unreadable"] == ["1-locked.txt"]
     assert [s["path"] for s in result["home_compare"]["stale_copies"]] == ["2-changed.txt"]
     assert "could not be read: `1-locked.txt`" in report_text(result)
+
+
+def test_a_folder_that_would_not_open_is_named_and_its_files_are_not_called_missing(tmp_path, monkeypatch):
+    import os
+    a, b = tmp_path / "a", tmp_path / "b"
+    for home in (a, b):
+        (home / "deep").mkdir(parents=True)
+        (home / "deep" / "two.md").write_text("same", encoding="utf-8")
+    (a / "only.md").write_text("x", encoding="utf-8")
+    real = os.scandir
+
+    def scandir(d):
+        if str(d) == str(b / "deep"):
+            raise PermissionError(13, "denied")
+        return real(d)
+    monkeypatch.setattr(os, "scandir", scandir)
+    result = scan([a], home2=str(b))
+    assert result["home_compare"]["only_in_a"] == ["only.md"]
+    assert result["home_compare"]["unreadable"] == ["deep/two.md"]
+    assert result["not_opened"] == [str(b / "deep")]
+    assert f"would not open: `{b / 'deep'}`" in report_text(result)
+
+
+def test_names_are_matched_the_way_this_computer_matches_them(tmp_path, monkeypatch):
+    import os
+    a, b = tmp_path / "a", tmp_path / "b"
+    for home, name in ((a, "One.md"), (b, "one.md")):
+        home.mkdir()
+        (home / name).write_text(str(home), encoding="utf-8")
+    monkeypatch.setattr(os.path, "normcase", lambda p: str(p).lower())  # as Windows does
+    cmp_ = scan([a], home2=str(b))["home_compare"]
+    assert [s["path"] for s in cmp_["stale_copies"]] == ["One.md"]
+    assert cmp_["only_in_a"] == [] and cmp_["only_in_b"] == []
