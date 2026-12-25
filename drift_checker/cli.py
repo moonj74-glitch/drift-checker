@@ -22,6 +22,14 @@ from . import __version__
 from .scan import REPORT_HEADER, scan, validate_root_arg
 
 
+SHOWN = 50
+
+
+def _more(items) -> list:
+    """Says so when a list is cut short."""
+    return [f"- ... and {len(items) - SHOWN} more, not listed here"] if len(items) > SHOWN else []
+
+
 def report_text(result: dict) -> str:
     today = dt.date.today().isoformat()
     dups = result["duplicates"]
@@ -31,30 +39,36 @@ def report_text(result: dict) -> str:
         f"{today} Drift Checker (Vibe, drift-checker {__version__}): read-only scan of {', '.join(result['roots'])}.",
         "Nothing was modified or deleted. Report only.",
         *[f"NOT CHECKED, this folder would not open: `{d}`" for d in result.get("not_opened", [])],
+        *[f"NOT CHECKED, this note could not be read: `{d}`" for d in result.get("not_read", [])],
         "",
         f"## Duplicates: {len(dups)} content group(s)",
     ]
-    for d in dups[:50]:
+    for d in dups[:SHOWN]:
         lines.append(f"- `{d['sha256'][:12]}…` → " + ", ".join(f"`{p}`" for p in d["paths"]))
+    lines += _more(dups)
     lines.append("")
     lines.append(f"## Dead path references in notes: {len(dead)}")
-    for d in dead[:50]:
+    for d in dead[:SHOWN]:
         resolved = d.get("resolved_path")
         resolution = f" -> `{resolved}`" if resolved and resolved != d["missing_path"] else ""
         lines.append(f"- `{d['missing_path']}` referenced in `{d['referenced_in']}`{resolution}")
+    lines += _more(dead)
     unv = result.get("unverified_links", [])
     lines.append("")
     lines.append(f"## Unverified references (never probed, check by hand): {len(unv)}")
-    for u in unv[:50]:
+    for u in unv[:SHOWN]:
         lines.append(f"- `{u['path']}` referenced in `{u['referenced_in']}` - {u['reason']}")
+    lines += _more(unv)
     cmp_ = result.get("home_compare")
     if cmp_:
         lines += ["", f"## Home compare: {len(cmp_['stale_copies'])} stale copies, "
                        f"{len(cmp_['only_in_a'])} only in A, {len(cmp_['only_in_b'])} only in B"]
-        for s in cmp_["stale_copies"][:50]:
+        for s in cmp_["stale_copies"][:SHOWN]:
             lines.append(f"- stale: `{s['path']}` (A and B differ)")
-        for rel in cmp_["unreadable"][:50]:
+        lines += _more(cmp_["stale_copies"])
+        for rel in cmp_["unreadable"][:SHOWN]:
             lines.append(f"- not compared, could not be read: `{rel}`")
+        lines += _more(cmp_["unreadable"])
     return "\n".join(lines) + "\n"
 
 

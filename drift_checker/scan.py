@@ -289,6 +289,25 @@ def _classify_ref(ref: str, note: Path, roots: list):
 REPORT_HEADER = "# NOTES - Drift Checker - "
 
 
+def read_note(path: Path) -> str:
+    """The words of a note, however Windows saved it. Notepad and PowerShell can write "Unicode" (UTF-16) files, and
+    older programs the Windows Western set; read as UTF-8 the first is noise with every link lost, and the second
+    turns a name like "Caf\u00e9.md" into one that seems to be missing."""
+    data = path.read_bytes()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    if data[:3] == b"\xef\xbb\xbf":
+        data = data[3:]
+    half = data[:400]
+    for start, codec in ((1, "utf-16-le"), (0, "utf-16-be")):  # UTF-16 without its mark: every other byte is empty
+        if len(half) >= 8 and half[start::2].count(0) > 0.8 * len(half[start::2]) and half[1 - start::2].count(0) < 0.1 * len(half):
+            return data.decode(codec, errors="replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 def _is_own_report(text: str) -> bool:
     """True for a report this tool wrote. Its path lists are output, not
     references, so re-reading them would count every dead link again (and
@@ -296,8 +315,9 @@ def _is_own_report(text: str) -> bool:
     return text.lstrip("\ufeff").startswith(REPORT_HEADER)
 
 
-def find_dead_links(roots: list) -> list[dict]:
-    """Paths mentioned in notes/markdown files that do not exist on disk."""
+def find_dead_links(roots: list, not_read: list | None = None) -> list[dict]:
+    """Paths mentioned in notes/markdown files that do not exist on disk.
+    A note that could not be read is added to `not_read`: its links are not known, not fine."""
     dead = []
     seen = set()
     for root in roots:
@@ -305,8 +325,10 @@ def find_dead_links(roots: list) -> list[dict]:
             if p.suffix.lower() not in (".md", ".txt"):
                 continue
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
+                text = read_note(p)
             except OSError:
+                if not_read is not None:
+                    not_read.append(p)
                 continue
             if _is_own_report(text):
                 continue
@@ -338,9 +360,9 @@ def find_unverified_links(roots: list) -> list[dict]:
             if p.suffix.lower() not in (".md", ".txt"):
                 continue
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
+                text = read_note(p)
             except OSError:
-                continue
+                continue  # named by find_dead_links
             if _is_own_report(text):
                 continue
             for m in PATH_PAT.finditer(text):
@@ -403,11 +425,14 @@ def scan(roots: list, home2: str = None) -> dict:
     for r in [*roots, *([home2] if home2 else [])]:
         for _ in iter_files(r, not_opened):
             pass
+    not_read = []
+    dead = find_dead_links(roots, not_read)
     return {
         "roots": [str(r) for r in roots],
         "not_opened": sorted({str(d) for d in not_opened}),
         "duplicates": find_duplicates(roots),
-        "dead_links": find_dead_links(roots),
+        "not_read": sorted({str(p) for p in not_read}),
+        "dead_links": dead,
         "unverified_links": find_unverified_links(roots),
         "home_compare": compare_homes(roots[0], home2) if home2 and len(roots) >= 1 else None,
     }

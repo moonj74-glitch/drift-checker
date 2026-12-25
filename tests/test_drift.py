@@ -611,3 +611,42 @@ def test_names_are_matched_the_way_this_computer_matches_them(tmp_path, monkeypa
     cmp_ = scan([a], home2=str(b))["home_compare"]
     assert [s["path"] for s in cmp_["stale_copies"]] == ["One.md"]
     assert cmp_["only_in_a"] == [] and cmp_["only_in_b"] == []
+
+
+def test_notes_are_read_however_windows_saved_them(tmp_path):
+    """Notepad and PowerShell can save a note as UTF-16; read as UTF-8 it had no links at all, so it looked fine."""
+    for n, (codec, head) in enumerate([("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff"), ("utf-16-le", b""), ("utf-8", b"\xef\xbb\xbf"), ("utf-8", b"")]):
+        home = tmp_path / f"home{n}"
+        home.mkdir()
+        (home / "present.txt").write_text("x", encoding="utf-8")
+        (home / "note.txt").write_bytes(head + "see `gone-song.txt` and `present.txt`\r\n".encode(codec))
+        assert [d["missing_path"] for d in find_dead_links([home])] == ["gone-song.txt"], (codec, head)
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "Caf\u00e9 list.txt").write_text("x", encoding="utf-8")
+    (old / "note.txt").write_bytes("the `Caf\u00e9 list.txt` file, and `Caf\u00e9 gone.txt`".encode("cp1252"))
+    assert [d["missing_path"] for d in find_dead_links([old])] == ["Caf\u00e9 gone.txt"]
+
+
+def test_a_note_that_cannot_be_read_is_named(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "locked.md").write_text("see `gone.txt`", encoding="utf-8")
+    real = Path.read_bytes
+
+    def held(self):
+        if self.name == "locked.md":
+            raise PermissionError("in use by another program")
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", held)
+    result = scan([home])
+    assert result["not_read"] == [str(home / "locked.md")]
+    assert "NOT CHECKED, this note could not be read" in report_text(result)
+
+
+def test_a_list_cut_short_says_so(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "note.md").write_text("\n".join(f"`gone-{i}.txt`" for i in range(53)), encoding="utf-8")
+    text = report_text(scan([home]))
+    assert text.count("referenced in") == 50 and "- ... and 3 more, not listed here" in text
