@@ -96,14 +96,12 @@ def main(argv=None) -> int:
             return 2
     roots = [t.approved(r, exists=True, folder=True) for r in a.roots]
     home2 = t.approved(a.home2, exists=True, folder=True) if a.home2 else None
+    out = t.approved(a.out or str(roots[0] / f"NOTES - Drift Checker - {dt.date.today().isoformat()}.md"), exists=False)  # before the work, so a taken name is told at once
     result = scan(roots, home2=str(home2) if home2 else None)
     if a.json:
         print(json.dumps(result, indent=2))
-    if a.out:
-        out = t.approved(a.out, exists=False)
-    else:
-        out = t.approved(str(roots[0] / f"NOTES - Drift Checker - {dt.date.today().isoformat()}.md"), exists=False)
-    out.write_text(report_text(result), encoding="utf-8")
+    with out.open("x", encoding="utf-8") as f:  # "x": never over a file made meanwhile
+        f.write(report_text(result))
     if not a.json:
         print(f"Duplicates: {len(result['duplicates'])}, dead links: {len(result['dead_links'])}, "
               f"unverified (not probed): {len(result.get('unverified_links', []))}; wrote {out}")
