@@ -14,7 +14,7 @@ MAX_HASH_BYTES = 2 * 1024**3  # skip files over 2 GB for hashing
 FILE_TYPES = set(".md .txt .pdf .docx .doc .rtf .odt .xlsx .csv .json .html .htm .css .js .cjs .mjs .ts .tsx .py .ps1 .bat .sh .toml .yaml .yml "
                  ".xml .ini .log .zip .epub .mp3 .wav .flac .m4a .mp4 .mov .mkv .png .jpg .jpeg .webp .gif .svg .srt .vtt .lrc".split())
 PRODUCT_NAMES = {"node.js", "next.js", "vue.js", "three.js", "react.js", "express.js", "p5.js", "d3.js"}
-PATH_PAT = re.compile(r"(?:(?P<ticks>`+)(?P<code>[^`\n]+)(?P=ticks)|\[[^\]]*\]\((?P<link>[^)\n]{5,260})\))")
+PATH_PAT = re.compile(r"(?:(?<!`)(?P<ticks>`+)(?P<code>[^`\n]+)(?P=ticks)(?!`)|\[[^\]]*\]\((?P<link>[^)\n]{5,260})\))")
 
 
 def sha256_file(path: Path) -> str:
@@ -320,10 +320,11 @@ def _is_own_report(text: str) -> bool:
 
 
 def _refs(text: str):
-    """Every path a note mentions, in `code` or as a [link](path). A link loses its #heading and its %20s first."""
+    """Every path a note mentions, in `code` or as a [link](path). A link loses its #heading and its %20s first;
+    a "#" with a folder after it ("C#/plan.md") is part of the name."""
     for m in PATH_PAT.finditer(text):
         if m["link"] is not None:
-            ref = unquote(m["link"].split("#", 1)[0]).strip()
+            ref = unquote(re.sub(r"#[^/\\]*$", "", m["link"])).strip()
         else:
             ref = m["code"].strip()
             if not 5 <= len(ref) <= 260:

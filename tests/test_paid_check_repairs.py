@@ -11,7 +11,7 @@ def dead(tmp_path, words):
     return [d["missing_path"] for d in find_dead_links([tmp_path])]
 
 
-@pytest.mark.parametrize("words", ["Run `git` before `docs/setup.md`.", "``git`` then `docs/setup.md`", "``docs/setup.md``"])
+@pytest.mark.parametrize("words", ["Run `git` before `docs/setup.md`.", "``git`` then `docs/setup.md`", "``docs/setup.md``", "`` `docs/setup.md` ``"])
 def test_a_short_word_in_code_does_not_hide_the_next_path(tmp_path, words):
     assert dead(tmp_path, words) == ["docs/setup.md"]
 
@@ -27,6 +27,10 @@ def test_a_link_to_a_heading_is_checked_as_its_file(tmp_path):
     here = (tmp_path / "here.md").as_posix()
     words = f"[a](docs/gone.md#install) [b](here.md#install) [c](<none>) [d](#install) [e]({here}#install) [f](gone.md#x)"
     assert dead(tmp_path, words) == ["docs/gone.md", "gone.md"]
+
+
+def test_a_number_sign_in_a_folder_name_is_part_of_the_path(tmp_path):
+    assert dead(tmp_path, "[a](C#/plan.md) [b](notes/C#/gone.md#top) [c](docs/x.md#a#b)") == ["C#/plan.md", "notes/C#/gone.md", "docs/x.md"]
 
 
 def test_an_encoded_network_path_is_still_never_probed(tmp_path):
