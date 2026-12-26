@@ -324,10 +324,10 @@ def _refs(text: str):
     a "#" that does not follow a file's ending ("C#/plan.md", "Issue #12.md") is part of the name."""
     for m in PATH_PAT.finditer(text):
         if m["link"] is not None:
-            ref = unquote(re.sub(r"(^|\.\w{1,5})#[^/\\]*$", r"\1", m["link"])).strip()
+            ref = unquote(re.sub(r"(^|\.(?:md|txt|html?))#.*$|(\.\w{1,5})#[^/\\]*$", r"\1\2", m["link"].strip()))
         else:
             ref = m["code"].strip()
-            if not 5 <= len(ref) <= 260:
+            if not 5 <= len(m["code"]) <= 260:
                 continue
         if ref and "\0" not in ref:
             yield ref

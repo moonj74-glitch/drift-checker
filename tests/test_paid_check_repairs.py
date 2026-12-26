@@ -50,3 +50,16 @@ def test_files_left_out_of_the_duplicate_check_are_named(tmp_path, monkeypatch):
     monkeypatch.setattr(scan_mod, "MAX_HASH_BYTES", 1)
     text = report_text(scan([tmp_path]))
     assert all(any("NOT CHECKED" in line and name in line for line in text.splitlines()) for name in ("a.bin", "b.bin"))
+
+
+def test_a_heading_with_a_slash_is_still_a_heading(tmp_path):
+    assert dead(tmp_path, "[a](docs/gone.md#install/linux) [b](#section/example.md)") == ["docs/gone.md"]
+
+
+def test_a_space_that_belongs_to_the_name_is_kept(tmp_path):
+    (tmp_path / " Draft.md").write_text("words", "utf-8")
+    assert dead(tmp_path, "[a](%20Draft.md) [b]( %20Draft.md )") == []
+
+
+def test_a_short_name_with_spaces_round_it_is_checked(tmp_path):
+    assert dead(tmp_path, "See ` a.md ` first.") == ["a.md"]
