@@ -34,12 +34,15 @@ def report_text(result: dict) -> str:
     today = dt.date.today().isoformat()
     dups = result["duplicates"]
     dead = result["dead_links"]
+    unhashed = result.get("not_hashed", [])
     lines = [
         f"{REPORT_HEADER}{today}",
         f"{today} Drift Checker (Vibe, drift-checker {__version__}): read-only scan of {', '.join(result['roots'])}.",
         "Nothing was modified or deleted. Report only.",
         *[f"NOT CHECKED, this folder would not open: `{d}`" for d in result.get("not_opened", [])],
         *[f"NOT CHECKED, this note could not be read: `{d}`" for d in result.get("not_read", [])],
+        *[f"NOT CHECKED for duplicates, too big or could not be read: `{d}`" for d in unhashed[:SHOWN]],
+        *_more(unhashed),
         "",
         f"## Duplicates: {len(dups)} content group(s)",
     ]

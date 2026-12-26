@@ -6,6 +6,7 @@ import os
 import re
 import stat as _stat
 from pathlib import Path
+from urllib.parse import unquote
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 MAX_HASH_BYTES = 2 * 1024**3  # skip files over 2 GB for hashing
@@ -13,7 +14,7 @@ MAX_HASH_BYTES = 2 * 1024**3  # skip files over 2 GB for hashing
 FILE_TYPES = set(".md .txt .pdf .docx .doc .rtf .odt .xlsx .csv .json .html .htm .css .js .cjs .mjs .ts .tsx .py .ps1 .bat .sh .toml .yaml .yml "
                  ".xml .ini .log .zip .epub .mp3 .wav .flac .m4a .mp4 .mov .mkv .png .jpg .jpeg .webp .gif .svg .srt .vtt .lrc".split())
 PRODUCT_NAMES = {"node.js", "next.js", "vue.js", "three.js", "react.js", "express.js", "p5.js", "d3.js"}
-PATH_PAT = re.compile(r"(?:`([^`\n]{5,260})`|\[[^\]]*\]\(([^)\n]{5,260})\))")
+PATH_PAT = re.compile(r"(?:(?P<ticks>`+)(?P<code>[^`\n]+)(?P=ticks)|\[[^\]]*\]\((?P<link>[^)\n]{5,260})\))")
 
 
 def sha256_file(path: Path) -> str:
@@ -203,8 +204,10 @@ def _safe_probe(target: Path, roots: list):
     return True, None
 
 
-def find_duplicates(roots: list) -> list[dict]:
-    """Groups of files with identical content (sha256), across all roots."""
+def find_duplicates(roots: list, not_hashed: list | None = None) -> list[dict]:
+    """Groups of files with identical content (sha256), across all roots.
+    A file too big or refused is added to `not_hashed`: whether it has a double is not known."""
+    not_hashed = [] if not_hashed is None else not_hashed
     by_hash: dict[str, list] = {}
     seen = set()  # a folder given twice, or inside another, is still one copy of each file
     for root in roots:
@@ -215,10 +218,11 @@ def find_duplicates(roots: list) -> list[dict]:
             seen.add(key)
             try:
                 if p.stat().st_size > MAX_HASH_BYTES:
+                    not_hashed.append(p)
                     continue
                 by_hash.setdefault(sha256_file(p), []).append(str(p))
             except OSError:
-                continue
+                not_hashed.append(p)
     return [{"sha256": h, "paths": paths} for h, paths in sorted(by_hash.items()) if len(paths) > 1]
 
 
@@ -315,6 +319,19 @@ def _is_own_report(text: str) -> bool:
     return text.lstrip("\ufeff").startswith(REPORT_HEADER)
 
 
+def _refs(text: str):
+    """Every path a note mentions, in `code` or as a [link](path). A link loses its #heading and its %20s first."""
+    for m in PATH_PAT.finditer(text):
+        if m["link"] is not None:
+            ref = unquote(m["link"].split("#", 1)[0]).strip()
+        else:
+            ref = m["code"].strip()
+            if not 5 <= len(ref) <= 260:
+                continue
+        if ref and "\0" not in ref:
+            yield ref
+
+
 def find_dead_links(roots: list, not_read: list | None = None) -> list[dict]:
     """Paths mentioned in notes/markdown files that do not exist on disk.
     A note that could not be read is added to `not_read`: its links are not known, not fine."""
@@ -332,8 +349,7 @@ def find_dead_links(roots: list, not_read: list | None = None) -> list[dict]:
                 continue
             if _is_own_report(text):
                 continue
-            for m in PATH_PAT.finditer(text):
-                ref = (m.group(1) or m.group(2) or "").strip()
+            for ref in _refs(text):
                 kind, val = _classify_ref(ref, p, roots)
                 if kind not in ("relative", "approved_abs"):
                     continue
@@ -365,8 +381,7 @@ def find_unverified_links(roots: list) -> list[dict]:
                 continue  # named by find_dead_links
             if _is_own_report(text):
                 continue
-            for m in PATH_PAT.finditer(text):
-                ref = (m.group(1) or m.group(2) or "").strip()
+            for ref in _refs(text):
                 kind, val = _classify_ref(ref, p, roots)
                 if kind not in ("unverified", "relative", "approved_abs"):
                     continue
@@ -425,12 +440,13 @@ def scan(roots: list, home2: str = None) -> dict:
     for r in [*roots, *([home2] if home2 else [])]:
         for _ in iter_files(r, not_opened):
             pass
-    not_read = []
+    not_read, not_hashed = [], []
     dead = find_dead_links(roots, not_read)
     return {
         "roots": [str(r) for r in roots],
         "not_opened": sorted({str(d) for d in not_opened}),
-        "duplicates": find_duplicates(roots),
+        "duplicates": find_duplicates(roots, not_hashed),
+        "not_hashed": sorted({str(p) for p in not_hashed}),
         "not_read": sorted({str(p) for p in not_read}),
         "dead_links": dead,
         "unverified_links": find_unverified_links(roots),
