@@ -33,6 +33,12 @@ def test_a_number_sign_in_a_folder_name_is_part_of_the_path(tmp_path):
     assert dead(tmp_path, "[a](C#/plan.md) [b](notes/C#/gone.md#top) [c](docs/x.md#a#b)") == ["C#/plan.md", "notes/C#/gone.md", "docs/x.md"]
 
 
+def test_a_number_sign_in_a_file_name_is_part_of_the_name(tmp_path):
+    (tmp_path / "Take #2.md").write_text("words", "utf-8")
+    words = "[a](notes/C# basics.md) [b](Issue #12.md) [c](Take%20%232.md) [d](notes/C# basics.md#top) [e](#12.md)"
+    assert sorted(set(dead(tmp_path, words))) == ["Issue #12.md", "notes/C# basics.md"]
+
+
 def test_an_encoded_network_path_is_still_never_probed(tmp_path):
     assert dead(tmp_path, "[a](%5C%5Cserver%5Cshare%5Ca.md)") == []
     assert [u["path"] for u in find_unverified_links([tmp_path])] == ["\\\\server\\share\\a.md"]

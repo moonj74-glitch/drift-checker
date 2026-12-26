@@ -321,10 +321,10 @@ def _is_own_report(text: str) -> bool:
 
 def _refs(text: str):
     """Every path a note mentions, in `code` or as a [link](path). A link loses its #heading and its %20s first;
-    a "#" with a folder after it ("C#/plan.md") is part of the name."""
+    a "#" that does not follow a file's ending ("C#/plan.md", "Issue #12.md") is part of the name."""
     for m in PATH_PAT.finditer(text):
         if m["link"] is not None:
-            ref = unquote(re.sub(r"#[^/\\]*$", "", m["link"])).strip()
+            ref = unquote(re.sub(r"(^|\.\w{1,5})#[^/\\]*$", r"\1", m["link"])).strip()
         else:
             ref = m["code"].strip()
             if not 5 <= len(ref) <= 260:
